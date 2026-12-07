@@ -21,6 +21,7 @@
 | 病害引文核验出单 | 校验查询偏移与条文引文区间完全吻合，并依据告警/危急阈值生成处置单 | `POST /api/v1/bridge/ask` | `src/bridge_inspect_rag/defect_cite_verifier/cite_verifier.py` `src/bridge_inspect_rag/defect_cite_verifier/contracts.py` `src/bridge_inspect_rag/defect_cite_verifier/service.py` | `tests/test_defect_cite_verifier.py` |
 | 规程版本账本传播 | 基于 SQLite WAL 乐观锁发布/废止规程或变更 ACL，并联动失效 M2/M3/M4 缓存 | `POST /api/v1/bridge/ledger/publish` | `src/bridge_inspect_rag/bridge_doc_ledger/doc_epoch_wal.py` `src/bridge_inspect_rag/bridge_doc_ledger/contracts.py` `src/bridge_inspect_rag/bridge_doc_ledger/service.py` | `tests/test_bridge_doc_ledger.py` |
 | 巡检审计回执对账 | 持久化防篡改 SHA-256 巡检回执、账本事件日志并核验零废止条文泄露 | `GET /api/v1/bridge/reconcile` | `src/bridge_inspect_rag/inspect_rag_receipt/rag_receipt.py` `src/bridge_inspect_rag/inspect_rag_receipt/contracts.py` `src/bridge_inspect_rag/inspect_rag_receipt/service.py` | `tests/test_inspect_rag_receipt.py` |
+| 处置单撤权撤文复核 | 条文撤销或组合撤权后按当前授权组合与现行条文复核已签处置单，区分排序命中与实际引用，并以剩余条文复核定级 | `POST /api/v1/bridge/work-order/revalidate` | `src/bridge_inspect_rag/work_order_revalidation/revalidator.py` `src/bridge_inspect_rag/work_order_revalidation/contracts.py` `src/bridge_inspect_rag/work_order_revalidation/service.py` | `tests/test_work_order_revalidation.py` `tests/test_revocation_concurrency.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -36,12 +37,16 @@
 | 多字节混排与偏移映射保真 | 文本含全角单位 `１４．２％`、`㎜`、Emoji `⚠️` 及组合重音符 `e\u0301`；直觉处理易导致：先做 NFKC 归一化再切词导致原始文本 `[start, end)` 偏移错位 | 按码点簇映射 `norm_to_raw` 偏移表，保证每个归一化 Token 精确切片回原文 | `src/bridge_inspect_rag/cable_stay_resolver/stay_query_lexer.py:82` | `tests/test_cable_stay_resolver.py::TestCableStayResolver::test_nfkc_emoji_and_combining_marks_offset_alignment` |
 | 多路异构分数融合与位置纠偏 | BM25 与余弦相似度量纲不同直接相加，头部条文垄断排序；直觉处理易导致：某一路分值放大 100 倍即主导结果，冷门疲劳条文被压制 | Welford 单趟 Z-Score 标准化 + RRF 倒数秩融合 + IPS 逆倾向加权纠偏 | `src/bridge_inspect_rag/span_hybrid_retriever/span_retriever.py:213` | `tests/test_span_hybrid_retriever.py::TestSpanHybridRetriever::test_rrf_zscore_scale_invariance_100x_bm25` |
 | 版本与参数变更缓存自动失效 | 规程发布撤销或桥区 ACL 变更后下游索引与决策缓存仍返回陈旧结果；直觉处理易导致：仅写库不刷缓存或忽略配置哈希，导致新废止条文继续命中 | 账本提交后联动清空 `bridge_section_acl`、`manual_epoch_pruner` 与 `span_hybrid_retriever` 缓存并用 `epoch_hash + cfg_hash` 键控 | `src/bridge_inspect_rag/bridge_doc_ledger/service.py:51` | `tests/test_bridge_doc_ledger.py::TestBridgeDocLedger::test_publish_and_acl_update_propagate_cache_invalidation` |
+| 桥区×标段组合越权 | 工程师获准 `(S1,L1)` 与 `(S2,L2)` 两组组合，直觉按 section/lot 两个独立列表放行会派生 `(S1,L2)`、`(S2,L1)` 越权组合 | ACL 裁决按显式 `(section_code, contract_lot)` 对累积 `allowed_pairs`，`allows()` 仅在授权组合同时覆盖两维时放行，兼管标段也不跨组合引用 | `src/bridge_inspect_rag/bridge_section_acl/section_acl.py:95` | `tests/test_bridge_section_acl.py::TestBridgeSectionAcl::test_authorization_is_scoped_to_exact_section_lot_pair` |
+| 撤权/撤文后处置单沿用判定 | 条文被收回或组合授权撤回后，待签单若直接沿用旧引文会导致失效定级；但仅参与排序未被引用的召回命中不应阻断排险 | 复核器逐引文校验时效与组合授权，排序命中与实际引用分离判定，剩余可核实条文足以支撑则按剩余阈值复核定级（SUSTAINED/DOWNGRADED），否则 WITHDRAWN 重签 | `src/bridge_inspect_rag/work_order_revalidation/revalidator.py:103` | `tests/test_work_order_revalidation.py::TestRevalidateWorkOrder::test_ranking_only_revoked_clause_not_in_citations_keeps_order_sustained` |
 
 ## 4. 核心不变式与一致性约束
 
 - 数值参考基线：极值 Logits `[500.0, 498.5, -500.0, 0.0]` 下 `stable_logsumexp` 相对 `Decimal(prec=80)` 参考基线绝对误差 `< 1e-6`。
 - 废止零泄露不变量：所有已废止或未到生效时点的条文在检索前即被 M3 剪枝，M7 对账核验 `abolished_citation_leaks == []`。
 - 幂等与缓存一致性：相同输入与相同账本版本下，处置单编号 `work_order_id` 完全一致且二次命中缓存；任一账本或温度变更立即失效对应缓存键。
+- 组合授权零越权不变量：检索候选条文的 `(section_code, contract_lot)` 必须属于 `AclEvaluationDecision.allowed_pairs`；跨组合访问在检索前即被 `allows()` 拒绝。
+- 撤权撤文可复核不变量：撤权生效后签出的处置单不得沿用受影响引文与定级；仅参与排序未进入引文的召回命中不阻断沿用，且剩余条文必须能独立复核通过最终定级。
 
 ## 5. 运行边界与非目标范围
 

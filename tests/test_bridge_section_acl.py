@@ -105,6 +105,113 @@ class TestBridgeSectionAcl(unittest.TestCase):
         d3 = self.service.evaluate_access(eng, rules, [("SEC-NORTH-TOWER", "LOT-A1")], "epoch-v1")
         self.assertFalse(d3.cache_hit)
 
+    def test_authorization_is_scoped_to_exact_section_lot_pair(self) -> None:
+        # Engineer holds two concrete grants (S1, L1) and (S2, L2); cross combos must stay denied.
+        eng = EngineerIdentity(
+            "ENG-MULTI",
+            "senior_inspector",
+            ["SEC-NORTH-TOWER", "SEC-SOUTH-SPAN"],
+            ["LOT-A1", "LOT-B2"],
+        )
+        rules = [
+            AclRule("R-NORTH-A1", "senior_inspector", "SEC-NORTH-TOWER", "LOT-A1", "ALLOW", priority_tier=40),
+            AclRule("R-SOUTH-B2", "senior_inspector", "SEC-SOUTH-SPAN", "LOT-B2", "ALLOW", priority_tier=40),
+        ]
+        targets = [
+            ("SEC-NORTH-TOWER", "LOT-A1"),
+            ("SEC-SOUTH-SPAN", "LOT-B2"),
+            ("SEC-NORTH-TOWER", "LOT-B2"),
+            ("SEC-SOUTH-SPAN", "LOT-A1"),
+        ]
+        decision = self.service.evaluate_access(eng, rules, targets, "epoch-pairs")
+        self.assertEqual(
+            sorted(decision.allowed_pairs),
+            [("SEC-NORTH-TOWER", "LOT-A1"), ("SEC-SOUTH-SPAN", "LOT-B2")],
+        )
+        # Granted combinations pass.
+        self.assertTrue(decision.allows("SEC-NORTH-TOWER", "LOT-A1"))
+        self.assertTrue(decision.allows("SEC-SOUTH-SPAN", "LOT-B2"))
+        # Cross combinations (the over-privilege hole) are denied pair-wise.
+        self.assertFalse(decision.allows("SEC-NORTH-TOWER", "LOT-B2"))
+        self.assertFalse(decision.allows("SEC-SOUTH-SPAN", "LOT-A1"))
+        self.assertIn(("SEC-NORTH-TOWER", "LOT-B2"), decision.denied_pairs)
+        self.assertIn(("SEC-SOUTH-SPAN", "LOT-A1"), decision.denied_pairs)
+
+    def test_multi_lot_engineer_cannot_reach_other_combination_clauses(self) -> None:
+        # Supervising several lots never authorizes reusing another (section, lot) pair's manuals.
+        eng = EngineerIdentity(
+            "ENG-SUP",
+            "senior_inspector",
+            ["SEC-NORTH-TOWER", "SEC-MARINE-PIER"],
+            ["LOT-A1", "LOT-C3"],
+        )
+        rules = [
+            AclRule("R-A1", "senior_inspector", "SEC-NORTH-TOWER", "LOT-A1", "ALLOW", priority_tier=40),
+            AclRule("R-C3", "senior_inspector", "SEC-MARINE-PIER", "LOT-C3", "ALLOW", priority_tier=40),
+        ]
+        decision = self.service.evaluate_access(
+            eng,
+            rules,
+            [("SEC-NORTH-TOWER", "LOT-A1"), ("SEC-MARINE-PIER", "LOT-C3")],
+            "epoch-sup",
+        )
+        self.assertTrue(decision.allows("SEC-MARINE-PIER", "LOT-C3"))
+        self.assertFalse(decision.allows("SEC-NORTH-TOWER", "LOT-C3"))
+        self.assertFalse(decision.allows("SEC-MARINE-PIER", "LOT-A1"))
+
+    def test_withdrawn_pair_is_denied_after_acl_update_while_other_pair_grant_holds(self) -> None:
+        # Job transfer / withdrawal removes one (section, lot) pair but leaves the other grant intact.
+        eng = EngineerIdentity(
+            "ENG-MOVE",
+            "senior_inspector",
+            ["SEC-NORTH-TOWER", "SEC-MARINE-PIER"],
+            ["LOT-A1", "LOT-C3"],
+        )
+        rules_before = [
+            AclRule("R-A1", "senior_inspector", "SEC-NORTH-TOWER", "LOT-A1", "ALLOW", priority_tier=40),
+            AclRule("R-C3", "senior_inspector", "SEC-MARINE-PIER", "LOT-C3", "ALLOW", priority_tier=40),
+        ]
+        before = self.service.evaluate_access(
+            eng,
+            rules_before,
+            [("SEC-NORTH-TOWER", "LOT-A1"), ("SEC-MARINE-PIER", "LOT-C3")],
+            "acl-v1",
+        )
+        self.assertTrue(before.allows("SEC-NORTH-TOWER", "LOT-A1"))
+
+        # A high-priority DENY withdraws the north tower/A1 combination only.
+        rules_after = rules_before + [
+            AclRule("R-A1-LOCK", "senior_inspector", "SEC-NORTH-TOWER", "LOT-A1", "DENY", priority_tier=95)
+        ]
+        self.service.invalidate_cache("acl_withdrawn")
+        after = self.service.evaluate_access(
+            eng,
+            rules_after,
+            [("SEC-NORTH-TOWER", "LOT-A1"), ("SEC-MARINE-PIER", "LOT-C3")],
+            "acl-v2",
+        )
+        self.assertFalse(after.allows("SEC-NORTH-TOWER", "LOT-A1"))
+        # The marine pier/C3 grant remains usable: hazard orders in other lots still issue.
+        self.assertTrue(after.allows("SEC-MARINE-PIER", "LOT-C3"))
+        self.assertIn(("SEC-NORTH-TOWER", "LOT-A1"), after.denied_pairs)
+        self.assertIn(("SEC-MARINE-PIER", "LOT-C3"), after.allowed_pairs)
+
+    def test_wildcard_lot_grant_authorizes_pair_without_leaking_section(self) -> None:
+        eng = EngineerIdentity("ENG-WILD", "senior_inspector", ["SEC-NORTH-TOWER"], ["LOT-A1", "LOT-A2"])
+        rules = [
+            AclRule("R-WILD-LOT", "senior_inspector", "SEC-NORTH-TOWER", "*", "ALLOW", priority_tier=40),
+        ]
+        decision = self.service.evaluate_access(
+            eng,
+            rules,
+            [("SEC-NORTH-TOWER", "LOT-A1"), ("SEC-NORTH-TOWER", "LOT-A2"), ("SEC-SOUTH-SPAN", "LOT-A1")],
+            "epoch-wild",
+        )
+        self.assertTrue(decision.allows("SEC-NORTH-TOWER", "LOT-A1"))
+        self.assertTrue(decision.allows("SEC-NORTH-TOWER", "LOT-A2"))
+        # Wildcard lot must not leak across to a section the engineer never held.
+        self.assertFalse(decision.allows("SEC-SOUTH-SPAN", "LOT-A1"))
+
 
 if __name__ == "__main__":
     unittest.main()

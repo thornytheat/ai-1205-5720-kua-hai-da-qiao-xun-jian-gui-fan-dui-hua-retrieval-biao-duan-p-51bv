@@ -23,6 +23,8 @@ REGISTERED_ROUTES: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/bridge/ledger/publish", "summary": "Publish manual clauses with optimistic version lock"},
     {"method": "POST", "path": "/api/v1/bridge/ledger/revoke", "summary": "Revoke/abolish a manual clause and invalidate caches"},
     {"method": "POST", "path": "/api/v1/bridge/acl/update", "summary": "Update bridge-section ACL rules and invalidate caches"},
+    {"method": "POST", "path": "/api/v1/bridge/work-order/revalidate", "summary": "Re-validate a signed order after clause revocation or scope withdrawal"},
+    {"method": "POST", "path": "/api/v1/bridge/work-order/revalidate-recent", "summary": "Sweep recent issued orders and report surviving/downgraded/withdrawn verdicts"},
 ]
 
 
@@ -130,6 +132,35 @@ class BridgeRagHttpApp:
                     reason=str(body.get("reason", "api_acl_update")),
                 )
                 return HTTPStatus.OK, mut.to_dict()
+
+            if verb == "POST" and clean_path == "/api/v1/bridge/work-order/revalidate":
+                if not body.get("receipt_id") or not body.get("engineer") or not body.get("as_of_iso"):
+                    return HTTPStatus.BAD_REQUEST, {
+                        "error": "INVALID_REQUEST",
+                        "message": "Fields 'receipt_id', 'engineer', and 'as_of_iso' are required.",
+                    }
+                try:
+                    report = self.pipeline.revalidate_work_order(
+                        receipt_id=str(body["receipt_id"]),
+                        engineer=body["engineer"],
+                        as_of_iso=str(body["as_of_iso"]),
+                    )
+                except KeyError as exc:
+                    return HTTPStatus.NOT_FOUND, {"error": "RECEIPT_NOT_FOUND", "message": str(exc)}
+                return HTTPStatus.OK, report.to_dict()
+
+            if verb == "POST" and clean_path == "/api/v1/bridge/work-order/revalidate-recent":
+                if not body.get("engineer") or not body.get("as_of_iso"):
+                    return HTTPStatus.BAD_REQUEST, {
+                        "error": "INVALID_REQUEST",
+                        "message": "Fields 'engineer' and 'as_of_iso' are required.",
+                    }
+                sweep = self.pipeline.revalidate_recent_orders(
+                    engineer=body["engineer"],
+                    as_of_iso=str(body["as_of_iso"]),
+                    limit=int(body.get("limit", 20)),
+                )
+                return HTTPStatus.OK, sweep
 
             return HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "message": f"Unknown route: {verb} {clean_path}"}
         except StaleVersionError as exc:

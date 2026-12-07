@@ -102,6 +102,8 @@ class BridgeSectionAclService:
                 matched_rule_ids=list(cached.matched_rule_ids),
                 reason_code=cached.reason_code,
                 cache_hit=True,
+                allowed_pairs=list(cached.allowed_pairs),
+                denied_pairs=list(cached.denied_pairs),
             )
 
         as_of_utc = parse_utc_timestamp(as_of_iso) if as_of_iso else None

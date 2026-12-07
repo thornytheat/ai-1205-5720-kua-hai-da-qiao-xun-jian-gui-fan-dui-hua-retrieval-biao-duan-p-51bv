@@ -101,11 +101,18 @@ def evaluate_section_matrix(
     deny_overrides_allow: bool = True,
     cache_hit: bool = False,
 ) -> AclEvaluationDecision:
-    """Evaluate all candidate (section, lot) pairs for an engineer before retrieval."""
+    """Evaluate all candidate (section, lot) pairs for an engineer before retrieval.
+
+    Grants are accumulated per explicit (section, lot) pair so that engineers
+    supervising multiple lots can never reach cross-combinations they were never
+    granted (e.g. granted (S1, L1) + (S2, L2) must not unlock (S1, L2)).
+    """
     allowed_sections: list[str] = []
     allowed_lots: list[str] = []
     denied_sections: list[str] = []
     denied_lots: list[str] = []
+    allowed_pairs: list[tuple[str, str]] = []
+    denied_pairs: list[tuple[str, str]] = []
     conflicts: list[AclConflictRecord] = []
     matched_ids: list[str] = []
 
@@ -135,23 +142,28 @@ def evaluate_section_matrix(
             (not identity.assigned_sections or sec in identity.assigned_sections or "*" in identity.assigned_sections)
             and (not identity.assigned_lots or lot in identity.assigned_lots or "*" in identity.assigned_lots)
         )
-        if effect == "ALLOW" and in_assignment:
+        pair_granted = effect == "ALLOW" and in_assignment
+        if pair_granted:
+            allowed_pairs.append((sec, lot))
             if sec not in allowed_sections:
                 allowed_sections.append(sec)
             if lot not in allowed_lots:
                 allowed_lots.append(lot)
         else:
+            denied_pairs.append((sec, lot))
             if sec not in denied_sections and sec not in allowed_sections:
                 denied_sections.append(sec)
             if lot not in denied_lots and lot not in allowed_lots:
                 denied_lots.append(lot)
 
-    # Ensure denied_sections never overlaps with allowed_sections on lot-specific denials.
+    # Ensure denied lists never overlap with allowed lists on lot-specific denials.
     denied_sections = [s for s in denied_sections if s not in allowed_sections]
     denied_lots = [l for l in denied_lots if l not in allowed_lots]
+    # A pair is only denied when it was not independently granted elsewhere.
+    denied_pairs = [p for p in denied_pairs if p not in allowed_pairs]
 
     reason_code = ReasonCode.OK.value
-    if not allowed_sections:
+    if not allowed_pairs:
         reason_code = (
             ReasonCode.ACL_DENIED.value if matched_ids else ReasonCode.ACL_NO_MATCH_DEFAULT_DENY.value
         )
@@ -168,4 +180,6 @@ def evaluate_section_matrix(
         matched_rule_ids=matched_ids,
         reason_code=reason_code,
         cache_hit=cache_hit,
+        allowed_pairs=allowed_pairs,
+        denied_pairs=denied_pairs,
     )

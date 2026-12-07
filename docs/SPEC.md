@@ -10,6 +10,7 @@
 - `M4 span_hybrid_retriever` -> `{core, M1.contracts, M2.contracts, M3.contracts}`
 - `M5 defect_cite_verifier` -> `{core, M1.contracts, M4.contracts}`
 - `M7 inspect_rag_receipt` -> `{core, M1..M5.contracts}`
+- `M8 work_order_revalidation` -> `{core, M2.contracts, M2.service, M3.contracts, M3.service, M5.contracts}`
 - `M6 bridge_doc_ledger` -> `{core, M2.service, M3.service, M4.service, M7.service}`
 
 ## 2. 核心数据结构契约
@@ -27,6 +28,15 @@
 - 规则元组 `(rule_id, role, section_code, contract_lot, effect, priority_tier, valid_from, valid_to)`。
 - 仲裁排序键：`(-priority_tier, -(1 if effect == "DENY" else 0), -specificity, rule_id)`。
 - 在 `deny_overrides_allow = true` 下，只要匹配的最高 `DENY` 层级 `>=` 最高 `ALLOW` 层级即判 `DENY`；未命中任何规则默认 `DENY` (`ACL_NO_MATCH_DEFAULT_DENY`)。
+- **授权以 `(section_code, contract_lot)` 组合为最小单位**：裁决结果在 `allowed_pairs` / `denied_pairs` 中按组合累积，`allows(section, lot)` 仅在某条授权组合（含 `*` 通配）同时覆盖该 section 与 lot 时放行。工程师持有 `(S1,L1)`、`(S2,L2)` 两组授权不会派生出 `(S1,L2)`、`(S2,L1)` 的越权访问；兼管多个标段时也只能引用各自获准组合内的规程条文。`allowed_sections` / `allowed_lots` 仅用于报表与向后兼容，不再作为独立放行依据。
+
+### 2.2.1 处置单撤权/撤文复核 (`WorkOrderRevalidationReport`)
+
+- 条文废止或 ACL 组合撤权后，对已签/待签处置单按当前 `manual_epoch` 与 `acl_epoch` 重新核验每条 `grounded_citations`：
+  - 条文状态为 `ABOLISHED/REVOKED/SUPERSEDED/RETIRED` 或落在 `[effective_from, effective_to)` 之外 -> `REVOKED` / `OUTSIDE_EPOCH`；
+  - 条文仍有效但其 `(section_code, contract_lot)` 组合已不在当前 `allowed_pairs` -> `SCOPE_WITHDRAWN`。
+- **排序命中与实际引用分离**：被收回条文若只参与过检索排序（`retrieval_summary.ranking_clause_ids`）而未进入待签单引文，记入 `ranking_only_clause_ids`，不影响该单沿用（`SUSTAINED`），排险不中断。
+- 仍有可核实引文时以剩余条文阈值重新复核定级：定级不变 -> `SUSTAINED`；定级下降 -> `DOWNGRADED`；全部引文失效 -> `WITHDRAWN`，须经全新授权检索重签。其他授权组合的险情处置不受撤权组合影响，照常签发。
 
 ### 2.3 半开区间时效剪枝 (`EpochPruneReport`)
 
@@ -64,3 +74,6 @@
 | `OOD_REJECTED` | 分布外查询或低相关性触发能量拒识 | `REJECTED` |
 | `CITATION_UNGROUNDED` | 引文切片无法回溯原文或偏移错位 | `REJECTED` |
 | `STALE_VERSION_CONFLICT` | 账本提交携带过期版本号 | 回滚并拒绝 |
+| `CITATION_REVOKED_REISSUED` | 处置单引文所依据的条文已撤销/失效，须按剩余条文重签或降级 | 复核 `DOWNGRADED` / `WITHDRAWN` |
+| `CITATION_SCOPE_WITHDRAWN` | 引文所在 `(section, lot)` 组合授权已被撤回 | 复核 `WITHDRAWN` |
+| `WORK_ORDER_REVALIDATED` | 处置单经当前条文与授权组合复核后仍可沿用 | 复核 `SUSTAINED` |

@@ -44,6 +44,8 @@ def build_pipeline_receipt(
     acl_summary = {
         "allowed_sections": list(acl_decision.allowed_sections),
         "allowed_lots": list(acl_decision.allowed_lots),
+        "allowed_pairs": [list(pair) for pair in acl_decision.allowed_pairs],
+        "denied_pairs": [list(pair) for pair in acl_decision.denied_pairs],
         "denied_sections": list(acl_decision.denied_sections),
         "conflicts_count": len(acl_decision.conflicts),
         "reason_code": acl_decision.reason_code,
@@ -67,6 +69,7 @@ def build_pipeline_receipt(
         "max_hybrid_sim": round(retrieval_report.max_hybrid_sim, 6),
         "is_ood": retrieval_report.is_ood,
         "ood_reason": retrieval_report.ood_reason,
+        "ranking_clause_ids": [h.clause_id for h in retrieval_report.hits],
         "cache_hit": retrieval_report.cache_hit,
     }
 

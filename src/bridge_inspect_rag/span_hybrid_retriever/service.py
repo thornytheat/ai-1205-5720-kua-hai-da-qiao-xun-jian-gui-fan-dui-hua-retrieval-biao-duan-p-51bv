@@ -93,14 +93,24 @@ class SpanHybridRetrieverService:
         blocked_by_acl = 0
         authorized_clauses: list[IndexedClauseSpan] = []
 
-        # If query explicitly targets an unauthorized section/lot, block immediately before retrieval.
-        explicit_denied_targets = [
-            sec for sec in resolved_query.bridge_sections
-            if sec not in acl_decision.allowed_sections
-        ] + [
-            lot for lot in resolved_query.contract_lots
-            if lot not in acl_decision.allowed_lots
-        ]
+        # If the query explicitly names a (section, lot) combination that is not
+        # among the engineer's authorized pairs, block before retrieval. Sections
+        # and lots are evaluated together so cross-combinations never slip through.
+        explicit_targets = set()
+        if resolved_query.bridge_sections and resolved_query.contract_lots:
+            explicit_targets = {
+                (sec, lot)
+                for sec in resolved_query.bridge_sections
+                for lot in resolved_query.contract_lots
+            }
+        else:
+            for sec in resolved_query.bridge_sections:
+                explicit_targets.add((sec, "*"))
+            for lot in resolved_query.contract_lots:
+                explicit_targets.add(("*", lot))
+        explicit_denied_targets = sorted(
+            f"{sec}/{lot}" for sec, lot in explicit_targets if not acl_decision.allows(sec, lot)
+        )
 
         for clause in epoch_report.active_clauses:
             if not acl_decision.allows(clause.section_code, clause.contract_lot):
@@ -123,6 +133,7 @@ class SpanHybridRetrieverService:
 
         scope_hash = compute_config_hash(
             {
+                "allowed_pairs": sorted(acl_decision.allowed_pairs),
                 "allowed_sections": sorted(acl_decision.allowed_sections),
                 "allowed_lots": sorted(acl_decision.allowed_lots),
                 "clause_ids": [c.clause_id for c in authorized_clauses],

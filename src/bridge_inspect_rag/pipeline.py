@@ -20,6 +20,10 @@ from bridge_inspect_rag.defect_cite_verifier import DefectCiteVerifierService
 from bridge_inspect_rag.inspect_rag_receipt import InspectRagReceiptService, PipelineAuditReceipt
 from bridge_inspect_rag.manual_epoch_pruner import ManualEpochPrunerService
 from bridge_inspect_rag.span_hybrid_retriever import SpanHybridRetrieverService
+from bridge_inspect_rag.work_order_revalidation import (
+    WorkOrderRevalidationReport,
+    WorkOrderRevalidationService,
+)
 
 
 def default_data_dir() -> Path:
@@ -56,6 +60,11 @@ class BridgeInspectionPipeline:
         )
         self.verifier = DefectCiteVerifierService(self.policy.get("verification"))
         self.receipts = InspectRagReceiptService(self.store)
+        self.revalidator = WorkOrderRevalidationService(
+            store=self.store,
+            acl_service=self.acl,
+            pruner_service=self.pruner,
+        )
         self.ledger = BridgeDocLedgerService(
             store=self.store,
             acl_service=self.acl,
@@ -184,6 +193,56 @@ class BridgeInspectionPipeline:
             actor=actor,
             reason=reason,
         )
+
+    def revalidate_work_order(
+        self,
+        receipt_id: str,
+        engineer: EngineerIdentity | dict[str, Any],
+        as_of_iso: str,
+    ) -> WorkOrderRevalidationReport:
+        """Re-check a signed/pending order after a revocation or ACL scope withdrawal."""
+        receipt = self.store.get_receipt(receipt_id)
+        if receipt is None:
+            raise KeyError(f"Unknown receipt_id: {receipt_id}")
+        ranking_ids = list((receipt.get("retrieval_summary") or {}).get("ranking_clause_ids") or [])
+        return self.revalidator.revalidate_receipt(
+            receipt=receipt,
+            engineer=engineer,
+            as_of_iso=as_of_iso,
+            ranking_clause_ids=ranking_ids,
+        )
+
+    def revalidate_recent_orders(
+        self,
+        engineer: EngineerIdentity | dict[str, Any],
+        as_of_iso: str,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Sweep recent receipts and report which orders survive, downgrade, or must be withdrawn."""
+        receipts = self.receipts.list_recent_receipts(limit=limit)
+        reports: list[WorkOrderRevalidationReport] = []
+        for receipt in receipts:
+            if str(receipt.get("verdict", "")) != "ISSUED":
+                continue
+            ranking_ids = list((receipt.get("retrieval_summary") or {}).get("ranking_clause_ids") or [])
+            reports.append(
+                self.revalidator.revalidate_receipt(
+                    receipt=receipt,
+                    engineer=engineer,
+                    as_of_iso=as_of_iso,
+                    ranking_clause_ids=ranking_ids,
+                )
+            )
+        counts: dict[str, int] = {}
+        for report in reports:
+            counts[report.verdict] = counts.get(report.verdict, 0) + 1
+        return {
+            "as_of_iso": as_of_iso,
+            "state": self.ledger.snapshot_state().to_dict(),
+            "orders_checked": len(reports),
+            "verdict_counts": counts,
+            "reports": [r.to_dict() for r in reports],
+        }
 
     def run_demo_suite(self, data_dir: str | Path | None = None) -> dict[str, Any]:
         """Run realistic multi-turn bridge engineer cases from sample_data/ and summarize receipts."""

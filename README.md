@@ -13,6 +13,7 @@
 5. `defect_cite_verifier`：核验引文字符区间与查询偏移对齐度，依据警告/危急阈值生成 `ROUTINE_WATCH` / `SCHEDULED_REPAIR` / `EMERGENCY_CLOSURE` 处置单。
 6. `bridge_doc_ledger`：基于 SQLite WAL 乐观并发锁发布/撤销规程条文与更新 ACL（``），并联动失效下游缓存（``）。
 7. `inspect_rag_receipt`：生成带 SHA-256 摘要的巡检回执并执行零废止泄露核验对账。
+8. `work_order_revalidation`：条文撤销或桥区标段撤权后，按当前生效条文与授权 `(section_code, contract_lot)` 组合复核已签/待签处置单，区分“参与排序但未被引用”与“进入引文”的召回命中，并以剩余条文复核定级（SUSTAINED / DOWNGRADED / WITHDRAWN）。
 
 ## 快速运行（零第三方依赖）
 
@@ -40,6 +41,8 @@ PYTHONPATH=src python3 -m bridge_inspect_rag.server --host 0.0.0.0 --port 8000
 - `POST /api/v1/bridge/ledger/publish`：乐观锁发布新规程条文
 - `POST /api/v1/bridge/ledger/revoke`：乐观锁废止条文并失效缓存
 - `POST /api/v1/bridge/acl/update`：乐观锁更新桥区标段 ACL 并失效缓存
+- `POST /api/v1/bridge/work-order/revalidate`：按当前条文时效与授权组合复核单张处置单
+- `POST /api/v1/bridge/work-order/revalidate-recent`：批量扫描最近处置单并汇总存活/降级/撤回判定
 
 ## Docker Compose 部署
 

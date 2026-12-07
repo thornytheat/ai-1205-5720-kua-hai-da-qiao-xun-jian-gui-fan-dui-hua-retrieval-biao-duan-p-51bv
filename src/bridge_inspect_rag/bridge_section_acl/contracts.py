@@ -80,7 +80,14 @@ class AclConflictRecord:
 
 @dataclass(frozen=True)
 class AclEvaluationDecision:
-    """Pre-retrieval bridge section & contract lot authorization snapshot."""
+    """Pre-retrieval bridge section & contract lot authorization snapshot.
+
+    Authorization is always scoped to an explicit ``(section_code, contract_lot)``
+    *pair*: holding grants for (S1, L1) and (S2, L2) never authorizes the cross
+    combinations (S1, L2) or (S2, L1). The section/lot lists remain for reporting
+    and backward compatibility; ``allowed_pairs`` / ``denied_pairs`` are the
+    authoritative pair-level grants used by retrieval and re-validation.
+    """
 
     engineer_id: str
     role: str
@@ -93,14 +100,30 @@ class AclEvaluationDecision:
     matched_rule_ids: list[str] = field(default_factory=list)
     reason_code: str = "OK"
     cache_hit: bool = False
+    allowed_pairs: list[tuple[str, str]] = field(default_factory=list)
+    denied_pairs: list[tuple[str, str]] = field(default_factory=list)
+
+    def _effective_allowed_pairs(self) -> list[tuple[str, str]]:
+        if self.allowed_pairs:
+            return list(self.allowed_pairs)
+        # Backward compatibility for decisions built without explicit pairs:
+        # fall back to the cartesian product of the legacy section/lot lists.
+        return [(sec, lot) for sec in self.allowed_sections for lot in self.allowed_lots]
 
     def allows(self, section_code: str, contract_lot: str) -> bool:
-        """Check whether a clause's section and contract lot are both authorized."""
-        if section_code in self.denied_sections or contract_lot in self.denied_lots:
-            return False
-        sec_ok = section_code == "*" or section_code in self.allowed_sections
-        lot_ok = contract_lot == "*" or contract_lot in self.allowed_lots
-        return sec_ok and lot_ok
+        """Check whether the exact (section, lot) combination is authorized.
+
+        Wildcard sections/lots (``"*"``) are honored pair-wise, so a grant on
+        ``("*", lot)`` authorizes ``(any_section, lot)`` without leaking across
+        to a different lot. Cross combinations of two concrete grants never match.
+        """
+        allowed = self._effective_allowed_pairs()
+        for granted_sec, granted_lot in allowed:
+            sec_ok = granted_sec == "*" or granted_sec == section_code
+            lot_ok = granted_lot == "*" or granted_lot == contract_lot
+            if sec_ok and lot_ok:
+                return True
+        return False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -111,6 +134,8 @@ class AclEvaluationDecision:
             "allowed_lots": list(self.allowed_lots),
             "denied_sections": list(self.denied_sections),
             "denied_lots": list(self.denied_lots),
+            "allowed_pairs": [list(pair) for pair in self.allowed_pairs],
+            "denied_pairs": [list(pair) for pair in self.denied_pairs],
             "conflicts": [c.to_dict() for c in self.conflicts],
             "matched_rule_ids": list(self.matched_rule_ids),
             "reason_code": self.reason_code,

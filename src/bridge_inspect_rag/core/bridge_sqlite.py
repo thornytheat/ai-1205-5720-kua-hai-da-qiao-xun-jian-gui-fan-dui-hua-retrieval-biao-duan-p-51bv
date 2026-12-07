@@ -63,6 +63,9 @@ class ReasonCode(str, Enum):
     STALE_VERSION_CONFLICT = "STALE_VERSION_CONFLICT"
     CITATION_UNGROUNDED = "CITATION_UNGROUNDED"
     CACHE_INVALIDATED = "CACHE_INVALIDATED"
+    CITATION_REVOKED_REISSUED = "CITATION_REVOKED_REISSUED"
+    CITATION_SCOPE_WITHDRAWN = "CITATION_SCOPE_WITHDRAWN"
+    WORK_ORDER_REVALIDATED = "WORK_ORDER_REVALIDATED"
 
 
 class BridgeRagError(Exception):
@@ -331,3 +334,11 @@ class BridgeSQLiteStore:
                 (limit,),
             ).fetchall()
         return [json.loads(r["receipt_json"]) for r in rows]
+
+    def get_receipt(self, receipt_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT receipt_json FROM audit_receipts WHERE receipt_id = ?",
+                (receipt_id,),
+            ).fetchone()
+        return json.loads(row["receipt_json"]) if row is not None else None
